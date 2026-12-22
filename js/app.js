@@ -1,5 +1,5 @@
 // لمّة · التطبيق
-import { createClient } from 'https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2/+esm';
+import { createClient } from 'https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.120.1/+esm';
 import { CONFIG } from './config.js';
 import { deriveFromPassphrase, importKey, encJSON, decJSON, encBytes, decBytes } from './crypto.js';
 import { initCalls, startCall, inCall } from './calls.js';
@@ -128,9 +128,38 @@ const isIOS = /iphone|ipad|ipod/i.test(navigator.userAgent) || (navigator.platfo
 const standalone = matchMedia('(display-mode: standalone)').matches || navigator.standalone === true;
 const touch = matchMedia('(pointer: coarse)').matches;
 const KEYSLOT = 'lamma-key:' + CONFIG.SUPABASE_URL;
+// مفتاح التشفير يُحفظ كـ CryptoKey غير قابل للتصدير داخل IndexedDB،
+// لا كنص صريح في localStorage، حتى لا يُسرق المفتاح نفسه عند أي ثغرة XSS.
+function keyDb() {
+  return new Promise((res, rej) => {
+    const r = indexedDB.open('lamma-keys', 1);
+    r.onupgradeneeded = () => r.result.createObjectStore('keys');
+    r.onsuccess = () => res(r.result);
+    r.onerror = () => rej(r.error);
+  });
+}
+async function idbKey(mode, value) {
+  const db = await keyDb();
+  return new Promise((res, rej) => {
+    const tx = db.transaction('keys', mode === 'get' ? 'readonly' : 'readwrite');
+    const store = tx.objectStore('keys');
+    const req = mode === 'get' ? store.get(KEYSLOT) : mode === 'put' ? store.put(value, KEYSLOT) : store.delete(KEYSLOT);
+    req.onsuccess = () => res(req.result);
+    req.onerror = () => rej(req.error);
+    tx.oncomplete = () => db.close();
+  });
+}
+async function saveKey(key) {
+  try { await idbKey('put', key); } catch (e) { /* بدون IndexedDB يفتح المستخدم بكلمة السر كل مرة */ }
+  try { localStorage.removeItem(KEYSLOT); } catch (e) { /* ignore */ }
+}
+async function clearKey() {
+  try { await idbKey('delete'); } catch (e) { /* ignore */ }
+  try { localStorage.removeItem(KEYSLOT); } catch (e) { /* ignore */ }
+}
 
 // ================= سجل الأخطاء (تشوفه من الإعدادات وترسله) =================
-const APP_VER = '1.9.2';
+const APP_VER = '1.9.3';
 const LOGK = 'lamma-log';
 function logErr(kind, msg) {
   try {
@@ -293,15 +322,17 @@ async function afterLogin() {
     return;
   }
   if (!st.member) return showFamily(st.exists ? 'join' : 'create');
-  let raw = null;
-  try { raw = localStorage.getItem(KEYSLOT); } catch (e) { /* ignore */ }
-  if (raw) {
+  // جرّب المفتاح المحفوظ في IndexedDB، ثم المفتاح القديم في localStorage (ترحيل لمرة واحدة)
+  const candidates = [];
+  try { const k = await idbKey('get'); if (k) candidates.push(k); } catch (e) { /* ignore */ }
+  try { const raw = localStorage.getItem(KEYSLOT); if (raw) candidates.push(await importKey(raw)); } catch (e) { /* ignore */ }
+  for (const key of candidates) {
     try {
-      const key = await importKey(raw);
       await decJSON(key, st.enc_check);
       S.key = key;
+      await saveKey(key); // يثبّت المفتاح في IndexedDB ويمسح النسخة الصريحة القديمة
       return start();
-    } catch (e) { /* المفتاح المحفوظ غلط */ }
+    } catch (e) { /* المفتاح المحفوظ غلط، جرّب اللي بعده */ }
   }
   showFamily('unlock', st.enc_check);
 }
@@ -406,7 +437,7 @@ function showFamily(mode, encCheck) {
     const pass = $('#famPass').value;
     const err = (m) => { $('#famErr').textContent = m; $('#famBtn').disabled = false; $('#famErr').scrollIntoView({ block: 'center', behavior: 'smooth' }); };
     if (mode !== 'unlock' && !name) return err('اكتب اسمك');
-    if (mode === 'create' && pass.trim().length < 8) return err('كلمة سر العائلة 8 خانات على الأقل');
+    if (mode === 'create' && pass.trim().length < 12) return err('كلمة سر العائلة 12 خانة على الأقل، ويفضل جملة طويلة');
     if (mode === 'create' && pass !== $('#famPass2').value) return err('كلمتا السر مو متطابقتين');
     if (!pass.trim()) return err('اكتب كلمة سر العائلة');
     $('#famBtn').disabled = true;
@@ -426,7 +457,7 @@ function showFamily(mode, encCheck) {
       } else {
         try { await decJSON(key, encCheck); } catch (x) { throw new Error('كلمة سر العائلة غلط'); }
       }
-      try { localStorage.setItem(KEYSLOT, raw); } catch (x) { /* ignore */ }
+      await saveKey(key);
       S.key = key;
       $('#famPass').value = $('#famPass2').value = '';
       start();
@@ -443,7 +474,7 @@ async function logout() {
     const sub = await reg?.pushManager?.getSubscription();
     if (sub && S.me) { await sb.from('push_subs').delete().eq('endpoint', sub.endpoint); await sub.unsubscribe(); }
   } catch (e) { /* ignore */ }
-  try { localStorage.removeItem(KEYSLOT); } catch (e) { /* ignore */ }
+  await clearKey();
   await sb.auth.signOut();
   location.reload();
 }
@@ -467,7 +498,7 @@ async function start() {
   subscribe();
   presence();
   initCalls({
-    sb, me: S.me, toast, hydrate, mediaError,
+    sb, me: S.me, key: () => S.key, toast, hydrate, mediaError,
     member: (id) => S.members.get(id),
     avatar: (id, cls) => avatar(id, cls),
     notify,
@@ -2263,9 +2294,26 @@ function lockedSet() { try { return new Set(JSON.parse(localStorage.getItem('lam
 const isLocked = (id) => lockedSet().has(id);
 function saveLocked(set) { try { localStorage.setItem('lamma-locked', JSON.stringify([...set])); } catch (e) { /* ignore */ } }
 async function pinHash(pin) {
+  // PBKDF2 بطيء عمدًا حتى لا يُخمَّن الرمز بسرعة لو تسربت بيانات المتصفح
+  const base = await crypto.subtle.importKey('raw', new TextEncoder().encode(pin), 'PBKDF2', false, ['deriveBits']);
+  const bits = await crypto.subtle.deriveBits(
+    { name: 'PBKDF2', salt: new TextEncoder().encode('lamma-pin-v2:' + S.me), iterations: 210000, hash: 'SHA-256' }, base, 256);
+  return 'v2:' + [...new Uint8Array(bits)].map((x) => x.toString(16).padStart(2, '0')).join('');
+}
+async function pinHashLegacy(pin) {
   const d = await crypto.subtle.digest('SHA-256', new TextEncoder().encode('lamma-pin:' + S.me + ':' + pin));
   return [...new Uint8Array(d)].map((x) => x.toString(16).padStart(2, '0')).join('');
 }
+function pinLock() {
+  try { return JSON.parse(localStorage.getItem('lamma-pin-lock') || '{}'); } catch (e) { return {}; }
+}
+function pinFail() {
+  const l = pinLock(); l.n = (l.n || 0) + 1;
+  if (l.n >= 5) l.until = Date.now() + Math.min(30 * 2 ** (l.n - 5), 900) * 1000;
+  try { localStorage.setItem('lamma-pin-lock', JSON.stringify(l)); } catch (e) { /* ignore */ }
+  return l;
+}
+function pinOk() { try { localStorage.removeItem('lamma-pin-lock'); } catch (e) { /* ignore */ } }
 function storedPin() { try { return localStorage.getItem('lamma-pin'); } catch (e) { return null; } }
 async function toggleLock(id) {
   const set = lockedSet();
@@ -2308,8 +2356,20 @@ function pinSheet(mode) {
         try { localStorage.setItem('lamma-pin', await pinHash(pin)); } catch (x) { /* ignore */ }
         fin(true); closeSheet();
       } else {
-        if ((await pinHash(pin)) === storedPin()) { fin(true); closeSheet(); }
-        else { pin = ''; draw('الرمز غلط'); try { navigator.vibrate?.([40, 40, 40]); } catch (x) { /* ignore */ } }
+        const wait = Math.ceil(((pinLock().until || 0) - Date.now()) / 1000);
+        if (wait > 0) { pin = ''; return draw(`محاولات كثيرة، انتظر ${wait} ثانية`); }
+        const stored = storedPin() || '';
+        const ok = stored.startsWith('v2:')
+          ? (await pinHash(pin)) === stored
+          : (await pinHashLegacy(pin)) === stored;
+        if (ok) {
+          pinOk();
+          if (!stored.startsWith('v2:')) { try { localStorage.setItem('lamma-pin', await pinHash(pin)); } catch (x) { /* ignore */ } }
+          fin(true); closeSheet();
+        } else {
+          pinFail(); pin = ''; draw('الرمز غلط');
+          try { navigator.vibrate?.([40, 40, 40]); } catch (x) { /* ignore */ }
+        }
       }
     }, () => fin(false));
     draw();

@@ -1,5 +1,6 @@
 // لمّة · المكالمات الصوتية والمرئية (مباشرة بين الجوالين، مشفرة تلقائياً)
 import { CONFIG } from './config.js';
+import { encJSON, decJSON } from './crypto.js';
 import { IC, callMarkup, setPill, toggleSpeaker } from './callui.js';
 
 let ctx;            // { sb, me, member(id), avatar(id, cls), toast, notify(chatId, kind, to), logCall(chatId, data), openDirect(id) }
@@ -24,7 +25,9 @@ async function send(to, payload) {
       ch.subscribe((s) => { if (s === 'SUBSCRIBED') { clearTimeout(t); res(); } });
     });
   }
-  return ch.send({ type: 'broadcast', event: 'sig', payload: { ...payload, from: ctx.me } });
+  // إشارات المكالمة مشفرة بمفتاح العائلة: لا انتحال ولا قراءة لبيانات الاتصال من الغرباء
+  const enc = await encJSON(ctx.key(), { ...payload, from: ctx.me });
+  return ch.send({ type: 'broadcast', event: 'sig', payload: { enc } });
 }
 
 function waitIce(pc) {
@@ -112,8 +115,11 @@ export async function startCall(other, chatId, video) {
 }
 
 // ---------- المستقبل ----------
-async function onSignal(p) {
-  if (!p || !p.t) return;
+async function onSignal(wire) {
+  if (!wire || !wire.enc) return; // نتجاهل الإشارات غير المشفرة (نسخ قديمة أو انتحال)
+  let p;
+  try { p = await decJSON(ctx.key(), wire.enc); } catch (e) { return; }
+  if (!p || !p.t || !p.from) return;
   if (p.t === 'offer') {
     if (cur && cur.id === p.id) return;                 // نسخة مكررة من نفس المكالمة
     if (ctx.isBlocked?.(p.from)) return;                // محظور

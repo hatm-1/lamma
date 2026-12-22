@@ -2,6 +2,7 @@
 <html lang="ar" dir="rtl">
 <head>
 <meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' https://cdn.jsdelivr.net; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com; img-src 'self' blob: data:; media-src 'self' blob:; connect-src 'self' https://cdn.jsdelivr.net https://*.supabase.co wss://*.supabase.co https://*.supabase.in wss://*.supabase.in; worker-src 'self'; manifest-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content">
 <title>لمّة</title>
 <meta name="description" content="تطبيق دردشة العائلة">
@@ -49,7 +50,7 @@
   <div class="sadu"></div>
   <form id="famForm" class="card form">
     <label id="famNameL">اسمك اللي يشوفه أهلك<input id="famName" maxlength="40" placeholder="مثال: أبو فهد"></label>
-    <label>كلمة سر العائلة<input id="famPass" type="password" autocomplete="off" placeholder="8 خانات أو أكثر"></label>
+    <label>كلمة سر العائلة<input id="famPass" type="password" autocomplete="off" placeholder="12 خانة أو أكثر"></label>
     <label id="famPass2L">أكّد كلمة السر<input id="famPass2" type="password" autocomplete="off"></label>
     <p class="err" id="famErr"></p>
     <button class="btn" id="famBtn">دخول</button>
